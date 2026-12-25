@@ -1,3 +1,11 @@
+## 1.2.3+yaash.2
+
+* Android build file updated for Android Gradle plugin 8 and 9: namespace
+  set, package attribute removed from the manifest, compileSdk 36,
+  minSdk 21, Java 17, lint block, old AGP 3.5.4 buildscript removed.
+* Removed the unused pre-AndroidX multidex dependency and
+  zxing-android-embedded; QR bitmaps are now drawn by the plugin itself.
+
 ## 1.2.3+yaash.1
 
 Changes by Yaash (yaash.co.in) to version 1.2.3:

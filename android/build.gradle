@@ -1,43 +1,31 @@
 group 'id.kakzaki.blue_thermal_printer'
+version '1.2.3-yaash.2'
 
-
-buildscript {
-    repositories {
-        google()
-        mavenCentral()
-    }
-
-    dependencies {
-        classpath 'com.android.tools.build:gradle:3.5.4'
-    }
-}
-
-rootProject.allprojects {
-    repositories {
-        google()
-        mavenCentral()
-    }
-}
+// Yaash change: build file updated for Android Gradle plugin 8/9 (namespace,
+// compileSdk/minSdk, lint block). The old buildscript classpath (AGP 3.5.4)
+// is removed: the app's own Android Gradle plugin is used, and the app's
+// root project already provides the google() and mavenCentral() repositories.
 
 apply plugin: 'com.android.library'
 
 android {
-    compileSdkVersion 31
+    namespace 'id.kakzaki.blue_thermal_printer'
+    compileSdk 36
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
     defaultConfig {
-        minSdkVersion 18
-        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        minSdk 21
     }
-    lintOptions {
+    lint {
         disable 'InvalidPackage'
     }
 }
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.4.2'
     implementation 'com.google.zxing:core:3.3.3'
-    implementation 'com.android.support:multidex:1.0.3'
-    implementation 'com.journeyapps:zxing-android-embedded:3.6.0@aar'
+    // Removed: com.android.support:multidex (unused, pre-AndroidX) and
+    // com.journeyapps:zxing-android-embedded (pre-AndroidX; its one helper,
+    // BarcodeEncoder.createBitmap, is now a small method in the plugin).
 }
