@@ -1,3 +1,9 @@
+> **Modified copy.** This is Yaash's modified copy of
+> [blue_thermal_printer](https://github.com/kakzaki/blue_thermal_printer)
+> 1.2.3, distributed under the Common Public License 1.0 (see LICENSE).
+> The changes are listed in CHANGELOG.md under 1.2.3+yaash.1. Any terms
+> that differ from the licence are offered by Yaash alone.
+
 # blue_thermal_printer
 
 

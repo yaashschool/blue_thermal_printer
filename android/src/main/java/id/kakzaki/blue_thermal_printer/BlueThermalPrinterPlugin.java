@@ -25,6 +25,7 @@ import android.os.AsyncTask;
 import android.os.Handler;
 import android.os.Looper;
 
+import java.nio.charset.StandardCharsets;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -66,6 +67,9 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
   private Result pendingResult;
 
   private EventSink readSink;
+  // Yaash change: Flutter channels must be used on the main thread, so
+  // printer replies read on the background thread are posted here.
+  private final Handler mainHandler = new Handler(Looper.getMainLooper());
   private EventSink statusSink;
 
   private FlutterPluginBinding pluginBinding;
@@ -962,9 +966,21 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
       while (true) {
         try {
           bytes = inputStream.read(buffer);
-          readSink.success(new String(buffer, 0, bytes));
-        } catch (NullPointerException e) {
-          break;
+          if (bytes < 0) {
+            break;
+          }
+          // Yaash change: decode as ISO-8859-1 so every byte maps to one
+          // character (status replies are raw bytes), and deliver it on the
+          // main thread. Previously this was sent from this background
+          // thread, which crashes the app, and a missing listener ended the
+          // read loop for good.
+          final String data = new String(buffer, 0, bytes, StandardCharsets.ISO_8859_1);
+          mainHandler.post(() -> {
+            EventSink sink = readSink;
+            if (sink != null) {
+              sink.success(data);
+            }
+          });
         } catch (IOException e) {
           break;
         }
@@ -975,7 +991,10 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
       try {
         outputStream.write(bytes);
       } catch (IOException e) {
-        e.printStackTrace();
+        // Yaash change: report the failure instead of hiding it, so the app
+        // no longer says a print worked when the data never reached the
+        // printer. Every caller catches Exception and returns write_error.
+        throw new RuntimeException("write failed: " + e.getMessage(), e);
       }
     }
 

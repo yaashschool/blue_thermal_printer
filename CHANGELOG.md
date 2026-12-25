@@ -1,3 +1,16 @@
+## 1.2.3+yaash.1
+
+Changes by Yaash (yaash.co.in) to version 1.2.3:
+
+* Printer replies (onRead) are delivered on the main thread. Before, they
+  were sent from a background thread, which crashes the app.
+* The read loop keeps running when nothing is listening, instead of
+  stopping for good.
+* Replies are decoded byte-for-byte (ISO-8859-1), so status bytes arrive
+  unchanged.
+* A failed write is reported as an error (write_error) instead of being
+  ignored and returning success.
+
 ## 1.2.3
 * demonstrate using enum for readability
 * drawer pin by erica
