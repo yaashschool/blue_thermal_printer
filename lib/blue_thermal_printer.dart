@@ -81,6 +81,12 @@ class BlueThermalPrinter {
   ///disconnect()
   Future<dynamic> disconnect() => _channel.invokeMethod('disconnect');
 
+  ///abort()
+  ///Closes the connection at once and drops data that isn't sent yet. Use it
+  ///when the printer stopped taking data: disconnect() would wait for it.
+  ///Android only.
+  Future<dynamic> abort() => _channel.invokeMethod('abort');
+
   ///write(String message)
   Future<dynamic> write(String message) =>
       _channel.invokeMethod('write', {'message': message});

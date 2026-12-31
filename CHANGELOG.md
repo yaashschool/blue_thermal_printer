@@ -1,3 +1,11 @@
+## 1.2.3+yaash.3
+
+* Android: data is sent on a background thread, in order. Before, it was
+  sent on the main thread, so a printer that stopped taking data froze the
+  whole app.
+* Android: new abort(), which closes the connection at once without waiting
+  for unsent data.
+
 ## 1.2.3+yaash.2
 
 * Android build file updated for Android Gradle plugin 8 and 9: namespace

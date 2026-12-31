@@ -1,5 +1,5 @@
 group 'id.kakzaki.blue_thermal_printer'
-version '1.2.3-yaash.2'
+version '1.2.3-yaash.3'
 
 // Yaash change: build file updated for Android Gradle plugin 8/9 (namespace,
 // compileSdk/minSdk, lint block). The old buildscript classpath (AGP 3.5.4)

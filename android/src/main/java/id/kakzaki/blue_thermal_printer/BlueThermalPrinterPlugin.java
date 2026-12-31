@@ -36,6 +36,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import io.flutter.embedding.engine.plugins.FlutterPlugin;
 import io.flutter.embedding.engine.plugins.activity.ActivityAware;
@@ -60,7 +63,8 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
   private static final String NAMESPACE = "blue_thermal_printer";
   private static final int REQUEST_COARSE_LOCATION_PERMISSIONS = 1451;
   private static final UUID MY_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
-  private static ConnectedThread THREAD = null;
+  // Yaash change: set on the main thread and on background threads.
+  private static volatile ConnectedThread THREAD = null;
   private BluetoothAdapter mBluetoothAdapter;
 
   private Result pendingResult;
@@ -282,10 +286,14 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
         disconnect(result);
         break;
 
+      case "abort":
+        abort(result);
+        break;
+
       case "write":
         if (arguments.containsKey("message")) {
           String message = (String) arguments.get("message");
-          write(result, message);
+          onWriter(link -> write(link, result, message), result);
         } else {
           result.error("invalid_argument", "argument 'message' not found", null);
         }
@@ -294,7 +302,7 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
       case "writeBytes":
         if (arguments.containsKey("message")) {
           byte[] message = (byte[]) arguments.get("message");
-          writeBytes(result, message);
+          onWriter(link -> writeBytes(link, result, message), result);
         } else {
           result.error("invalid_argument", "argument 'message' not found", null);
         }
@@ -306,32 +314,32 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
           int size = (int) arguments.get("size");
           int align = (int) arguments.get("align");
           String charset = (String) arguments.get("charset");
-          printCustom(result, message, size, align, charset);
+          onWriter(link -> printCustom(link, result, message, size, align, charset), result);
         } else {
           result.error("invalid_argument", "argument 'message' not found", null);
         }
         break;
 
       case "printNewLine":
-        printNewLine(result);
+        onWriter(link -> printNewLine(link, result), result);
         break;
 
       case "paperCut":
-        paperCut(result);
+        onWriter(link -> paperCut(link, result), result);
         break;
 
       case "drawerPin2":
-        drawerPin2(result);
+        onWriter(link -> drawerPin2(link, result), result);
         break;
 
       case "drawerPin5":
-        drawerPin5(result);
+        onWriter(link -> drawerPin5(link, result), result);
         break;
 
       case "printImage":
         if (arguments.containsKey("pathImage")) {
           String pathImage = (String) arguments.get("pathImage");
-          printImage(result, pathImage);
+          onWriter(link -> printImage(link, result, pathImage), result);
         } else {
           result.error("invalid_argument", "argument 'pathImage' not found", null);
         }
@@ -340,7 +348,7 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
         case "printImageBytes":
         if (arguments.containsKey("bytes")) {
           byte[] bytes = (byte[]) arguments.get("bytes");
-          printImageBytes(result, bytes);
+          onWriter(link -> printImageBytes(link, result, bytes), result);
         } else {
           result.error("invalid_argument", "argument 'bytes' not found", null);
         }
@@ -352,7 +360,7 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
           int width = (int) arguments.get("width");
           int height = (int) arguments.get("height");
           int align = (int) arguments.get("align");
-          printQRcode(result, textToQR, width, height, align);
+          onWriter(link -> printQRcode(link, result, textToQR, width, height, align), result);
         } else {
           result.error("invalid_argument", "argument 'textToQR' not found", null);
         }
@@ -364,7 +372,7 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
           int size = (int) arguments.get("size");
           String charset = (String) arguments.get("charset");
           String format = (String) arguments.get("format");
-          printLeftRight(result, string1, string2, size, charset,format);
+          onWriter(link -> printLeftRight(link, result, string1, string2, size, charset,format), result);
         } else {
           result.error("invalid_argument", "argument 'message' not found", null);
         }
@@ -377,7 +385,7 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
           int size = (int) arguments.get("size");
           String charset = (String) arguments.get("charset");
           String format = (String) arguments.get("format");
-          print3Column(result, string1, string2,string3, size, charset,format);
+          onWriter(link -> print3Column(link, result, string1, string2,string3, size, charset,format), result);
         } else {
           result.error("invalid_argument", "argument 'message' not found", null);
         }
@@ -391,7 +399,7 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
           int size = (int) arguments.get("size");
           String charset = (String) arguments.get("charset");
           String format = (String) arguments.get("format");
-          print4Column(result, string1, string2,string3,string4, size, charset,format);
+          onWriter(link -> print4Column(link, result, string1, string2,string3,string4, size, charset,format), result);
         } else {
           result.error("invalid_argument", "argument 'message' not found", null);
         }
@@ -551,14 +559,16 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
    */
   private void disconnect(Result result) {
 
-    if (THREAD == null) {
+    final ConnectedThread link = THREAD;
+    if (link == null) {
       result.error("disconnection_error", "not connected", null);
       return;
     }
     AsyncTask.execute(() -> {
       try {
-        THREAD.cancel();
-        THREAD = null;
+        link.cancel();
+        // Yaash change: leave a newer connection alone.
+        if (THREAD == link) THREAD = null;
         result.success(true);
       } catch (Exception ex) {
         Log.e(TAG, ex.getMessage(), ex);
@@ -568,17 +578,59 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
   }
 
   /**
+   * Yaash change: closes the connection at once, without waiting for data that
+   * is still being sent. disconnect() flushes first, which can wait forever on
+   * a printer that stopped taking data. Closing the socket makes the blocked
+   * write fail, so its result comes back as write_error.
+   *
+   * @param result result
+   */
+  private void abort(Result result) {
+    final ConnectedThread link = THREAD;
+    THREAD = null;
+    if (link == null) {
+      result.success(false);
+      return;
+    }
+    // Its own thread: AsyncTask runs one task at a time, and a disconnect()
+    // may already be waiting there.
+    new Thread(() -> {
+      link.abort();
+      result.success(true);
+    }, "printer-abort").start();
+  }
+
+  /** Yaash change: something that sends data over a connection. */
+  private interface WriteJob {
+    void run(ConnectedThread link);
+  }
+
+  /**
+   * Yaash change: sends on the connection's own background thread, in the
+   * order the calls came. Sending used to happen on the main thread, so a
+   * printer that stopped taking data froze the whole app.
+   */
+  private void onWriter(WriteJob job, Result result) {
+    final ConnectedThread link = THREAD;
+    if (link == null) {
+      result.error("write_error", "not connected", null);
+      return;
+    }
+    link.writer.execute(() -> job.run(link));
+  }
+
+  /**
    * @param result  result
    * @param message message
    */
-  private void write(Result result, String message) {
-    if (THREAD == null) {
+  private void write(ConnectedThread link, Result result, String message) {
+    if (link == null) {
       result.error("write_error", "not connected", null);
       return;
     }
 
     try {
-      THREAD.write(message.getBytes());
+      link.write(message.getBytes());
       result.success(true);
     } catch (Exception ex) {
       Log.e(TAG, ex.getMessage(), ex);
@@ -586,14 +638,14 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     }
   }
 
-  private void writeBytes(Result result, byte[] message) {
-    if (THREAD == null) {
+  private void writeBytes(ConnectedThread link, Result result, byte[] message) {
+    if (link == null) {
       result.error("write_error", "not connected", null);
       return;
     }
 
     try {
-      THREAD.write(message);
+      link.write(message);
       result.success(true);
     } catch (Exception ex) {
       Log.e(TAG, ex.getMessage(), ex);
@@ -601,7 +653,7 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     }
   }
 
-  private void printCustom(Result result, String message, int size, int align, String charset) {
+  private void printCustom(ConnectedThread link, Result result, String message, int size, int align, String charset) {
     // Print config "mode"
     byte[] cc = new byte[] { 0x1B, 0x21, 0x03 }; // 0- normal size text
     // byte[] cc1 = new byte[]{0x1B,0x21,0x00}; // 0- normal size text
@@ -610,7 +662,7 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     byte[] bb3 = new byte[] { 0x1B, 0x21, 0x10 }; // 3- bold with large text
     byte[] bb4 = new byte[] { 0x1B, 0x21, 0x30 }; // 4- strong text
     byte[] bb5 = new byte[] { 0x1B, 0x21, 0x50 }; // 5- extra strong text
-    if (THREAD == null) {
+    if (link == null) {
       result.error("write_error", "not connected", null);
       return;
     }
@@ -618,44 +670,44 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     try {
       switch (size) {
         case 0:
-          THREAD.write(cc);
+          link.write(cc);
           break;
         case 1:
-          THREAD.write(bb);
+          link.write(bb);
           break;
         case 2:
-          THREAD.write(bb2);
+          link.write(bb2);
           break;
         case 3:
-          THREAD.write(bb3);
+          link.write(bb3);
           break;
         case 4:
-          THREAD.write(bb4);
+          link.write(bb4);
           break;
         case 5:
-          THREAD.write(bb5);
+          link.write(bb5);
       }
 
       switch (align) {
         case 0:
           // left align
-          THREAD.write(PrinterCommands.ESC_ALIGN_LEFT);
+          link.write(PrinterCommands.ESC_ALIGN_LEFT);
           break;
         case 1:
           // center align
-          THREAD.write(PrinterCommands.ESC_ALIGN_CENTER);
+          link.write(PrinterCommands.ESC_ALIGN_CENTER);
           break;
         case 2:
           // right align
-          THREAD.write(PrinterCommands.ESC_ALIGN_RIGHT);
+          link.write(PrinterCommands.ESC_ALIGN_RIGHT);
           break;
       }
       if(charset != null) {
-        THREAD.write(message.getBytes(charset));
+        link.write(message.getBytes(charset));
       } else {
-        THREAD.write(message.getBytes());
+        link.write(message.getBytes());
       }
-      THREAD.write(PrinterCommands.FEED_LINE);
+      link.write(PrinterCommands.FEED_LINE);
       result.success(true);
     } catch (Exception ex) {
       Log.e(TAG, ex.getMessage(), ex);
@@ -663,44 +715,44 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     }
   }
 
-  private void printLeftRight(Result result, String msg1, String msg2, int size ,String charset,String format) {
+  private void printLeftRight(ConnectedThread link, Result result, String msg1, String msg2, int size ,String charset,String format) {
     byte[] cc = new byte[] { 0x1B, 0x21, 0x03 }; // 0- normal size text
     // byte[] cc1 = new byte[]{0x1B,0x21,0x00}; // 0- normal size text
     byte[] bb = new byte[] { 0x1B, 0x21, 0x08 }; // 1- only bold text
     byte[] bb2 = new byte[] { 0x1B, 0x21, 0x20 }; // 2- bold with medium text
     byte[] bb3 = new byte[] { 0x1B, 0x21, 0x10 }; // 3- bold with large text
     byte[] bb4 = new byte[] { 0x1B, 0x21, 0x30 }; // 4- strong text
-    if (THREAD == null) {
+    if (link == null) {
       result.error("write_error", "not connected", null);
       return;
     }
     try {
       switch (size) {
         case 0:
-          THREAD.write(cc);
+          link.write(cc);
           break;
         case 1:
-          THREAD.write(bb);
+          link.write(bb);
           break;
         case 2:
-          THREAD.write(bb2);
+          link.write(bb2);
           break;
         case 3:
-          THREAD.write(bb3);
+          link.write(bb3);
           break;
         case 4:
-          THREAD.write(bb4);
+          link.write(bb4);
           break;
       }
-      THREAD.write(PrinterCommands.ESC_ALIGN_CENTER);
+      link.write(PrinterCommands.ESC_ALIGN_CENTER);
       String line = String.format("%-15s %15s %n", msg1, msg2);
       if(format != null) {
         line = String.format(format, msg1, msg2);
       }
       if(charset != null) {
-        THREAD.write(line.getBytes(charset));
+        link.write(line.getBytes(charset));
       } else {
-        THREAD.write(line.getBytes());
+        link.write(line.getBytes());
       }
       result.success(true);
     } catch (Exception ex) {
@@ -710,44 +762,44 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
 
   }
 
-  private void print3Column(Result result, String msg1, String msg2, String msg3, int size ,String charset, String format) {
+  private void print3Column(ConnectedThread link, Result result, String msg1, String msg2, String msg3, int size ,String charset, String format) {
     byte[] cc = new byte[] { 0x1B, 0x21, 0x03 }; // 0- normal size text
     // byte[] cc1 = new byte[]{0x1B,0x21,0x00}; // 0- normal size text
     byte[] bb = new byte[] { 0x1B, 0x21, 0x08 }; // 1- only bold text
     byte[] bb2 = new byte[] { 0x1B, 0x21, 0x20 }; // 2- bold with medium text
     byte[] bb3 = new byte[] { 0x1B, 0x21, 0x10 }; // 3- bold with large text
     byte[] bb4 = new byte[] { 0x1B, 0x21, 0x30 }; // 4- strong text
-    if (THREAD == null) {
+    if (link == null) {
       result.error("write_error", "not connected", null);
       return;
     }
     try {
       switch (size) {
         case 0:
-          THREAD.write(cc);
+          link.write(cc);
           break;
         case 1:
-          THREAD.write(bb);
+          link.write(bb);
           break;
         case 2:
-          THREAD.write(bb2);
+          link.write(bb2);
           break;
         case 3:
-          THREAD.write(bb3);
+          link.write(bb3);
           break;
         case 4:
-          THREAD.write(bb4);
+          link.write(bb4);
           break;
       }
-      THREAD.write(PrinterCommands.ESC_ALIGN_CENTER);
+      link.write(PrinterCommands.ESC_ALIGN_CENTER);
       String line = String.format("%-10s %10s %10s %n", msg1, msg2  , msg3);
       if(format != null) {
         line = String.format(format, msg1, msg2, msg3);
       }
       if(charset != null) {
-        THREAD.write(line.getBytes(charset));
+        link.write(line.getBytes(charset));
       } else {
-        THREAD.write(line.getBytes());
+        link.write(line.getBytes());
       }
       result.success(true);
     } catch (Exception ex) {
@@ -757,44 +809,44 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
 
   }
 
-  private void print4Column(Result result, String msg1, String msg2,String msg3,String msg4, int size, String charset, String format) {
+  private void print4Column(ConnectedThread link, Result result, String msg1, String msg2,String msg3,String msg4, int size, String charset, String format) {
     byte[] cc = new byte[] { 0x1B, 0x21, 0x03 }; // 0- normal size text
     // byte[] cc1 = new byte[]{0x1B,0x21,0x00}; // 0- normal size text
     byte[] bb = new byte[] { 0x1B, 0x21, 0x08 }; // 1- only bold text
     byte[] bb2 = new byte[] { 0x1B, 0x21, 0x20 }; // 2- bold with medium text
     byte[] bb3 = new byte[] { 0x1B, 0x21, 0x10 }; // 3- bold with large text
     byte[] bb4 = new byte[] { 0x1B, 0x21, 0x30 }; // 4- strong text
-    if (THREAD == null) {
+    if (link == null) {
       result.error("write_error", "not connected", null);
       return;
     }
     try {
       switch (size) {
         case 0:
-          THREAD.write(cc);
+          link.write(cc);
           break;
         case 1:
-          THREAD.write(bb);
+          link.write(bb);
           break;
         case 2:
-          THREAD.write(bb2);
+          link.write(bb2);
           break;
         case 3:
-          THREAD.write(bb3);
+          link.write(bb3);
           break;
         case 4:
-          THREAD.write(bb4);
+          link.write(bb4);
           break;
       }
-      THREAD.write(PrinterCommands.ESC_ALIGN_CENTER);
+      link.write(PrinterCommands.ESC_ALIGN_CENTER);
       String line = String.format("%-8s %7s %7s %7s %n", msg1, msg2,msg3,msg4);
       if(format != null) {
         line = String.format(format, msg1, msg2,msg3,msg4);
       }
       if(charset != null) {
-        THREAD.write(line.getBytes(charset));
+        link.write(line.getBytes(charset));
       } else {
-        THREAD.write(line.getBytes());
+        link.write(line.getBytes());
       }
       result.success(true);
     } catch (Exception ex) {
@@ -804,13 +856,13 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
 
   }
 
-  private void printNewLine(Result result) {
-    if (THREAD == null) {
+  private void printNewLine(ConnectedThread link, Result result) {
+    if (link == null) {
       result.error("write_error", "not connected", null);
       return;
     }
     try {
-      THREAD.write(PrinterCommands.FEED_LINE);
+      link.write(PrinterCommands.FEED_LINE);
       result.success(true);
     } catch (Exception ex) {
       Log.e(TAG, ex.getMessage(), ex);
@@ -818,13 +870,13 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     }
   }
 
-  private void paperCut(Result result) {
-    if (THREAD == null) {
+  private void paperCut(ConnectedThread link, Result result) {
+    if (link == null) {
       result.error("write_error", "not connected", null);
       return;
     }
     try {
-      THREAD.write(PrinterCommands.FEED_PAPER_AND_CUT);
+      link.write(PrinterCommands.FEED_PAPER_AND_CUT);
       result.success(true);
     } catch (Exception ex) {
       Log.e(TAG, ex.getMessage(), ex);
@@ -832,13 +884,13 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     }
   }
 
-  private void drawerPin2(Result result) {
-    if (THREAD == null) {
+  private void drawerPin2(ConnectedThread link, Result result) {
+    if (link == null) {
       result.error("write_error", "not connected", null);
       return;
     }
     try {
-      THREAD.write(PrinterCommands.ESC_DRAWER_PIN2);
+      link.write(PrinterCommands.ESC_DRAWER_PIN2);
       result.success(true);
     } catch (Exception ex) {
       Log.e(TAG, ex.getMessage(), ex);
@@ -846,13 +898,13 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     }
   }
 
-  private void drawerPin5(Result result) {
-    if (THREAD == null) {
+  private void drawerPin5(ConnectedThread link, Result result) {
+    if (link == null) {
       result.error("write_error", "not connected", null);
       return;
     }
     try {
-      THREAD.write(PrinterCommands.ESC_DRAWER_PIN5);
+      link.write(PrinterCommands.ESC_DRAWER_PIN5);
       result.success(true);
     } catch (Exception ex) {
       Log.e(TAG, ex.getMessage(), ex);
@@ -860,8 +912,8 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     }
   }
 
-  private void printImage(Result result, String pathImage) {
-    if (THREAD == null) {
+  private void printImage(ConnectedThread link, Result result, String pathImage) {
+    if (link == null) {
       result.error("write_error", "not connected", null);
       return;
     }
@@ -869,8 +921,8 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
       Bitmap bmp = BitmapFactory.decodeFile(pathImage);
       if (bmp != null) {
         byte[] command = Utils.decodeBitmap(bmp);
-        THREAD.write(PrinterCommands.ESC_ALIGN_CENTER);
-        THREAD.write(command);
+        link.write(PrinterCommands.ESC_ALIGN_CENTER);
+        link.write(command);
       } else {
         Log.e("Print Photo error", "the file isn't exists");
       }
@@ -881,8 +933,8 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     }
   }
 
-  private void printImageBytes(Result result, byte[] bytes) {
-    if (THREAD == null) {
+  private void printImageBytes(ConnectedThread link, Result result, byte[] bytes) {
+    if (link == null) {
       result.error("write_error", "not connected", null);
       return;
     }
@@ -890,8 +942,8 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
       Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
       if (bmp != null) {
         byte[] command = Utils.decodeBitmap(bmp);
-        THREAD.write(PrinterCommands.ESC_ALIGN_CENTER);
-        THREAD.write(command);
+        link.write(PrinterCommands.ESC_ALIGN_CENTER);
+        link.write(command);
       } else {
         Log.e("Print Photo error", "the file isn't exists");
       }
@@ -919,9 +971,9 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     return bitmap;
   }
 
-  private void printQRcode(Result result, String textToQR, int width, int height, int align) {
+  private void printQRcode(ConnectedThread link, Result result, String textToQR, int width, int height, int align) {
     MultiFormatWriter multiFormatWriter = new MultiFormatWriter();
-    if (THREAD == null) {
+    if (link == null) {
       result.error("write_error", "not connected", null);
       return;
     }
@@ -929,22 +981,22 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
       switch (align) {
         case 0:
           // left align
-          THREAD.write(PrinterCommands.ESC_ALIGN_LEFT);
+          link.write(PrinterCommands.ESC_ALIGN_LEFT);
           break;
         case 1:
           // center align
-          THREAD.write(PrinterCommands.ESC_ALIGN_CENTER);
+          link.write(PrinterCommands.ESC_ALIGN_CENTER);
           break;
         case 2:
           // right align
-          THREAD.write(PrinterCommands.ESC_ALIGN_RIGHT);
+          link.write(PrinterCommands.ESC_ALIGN_RIGHT);
           break;
       }
       BitMatrix bitMatrix = multiFormatWriter.encode(textToQR, BarcodeFormat.QR_CODE, width, height);
       Bitmap bmp = bitMatrixToBitmap(bitMatrix);
       if (bmp != null) {
         byte[] command = Utils.decodeBitmap(bmp);
-        THREAD.write(command);
+        link.write(command);
       } else {
         Log.e("Print Photo error", "the file isn't exists");
       }
@@ -959,6 +1011,9 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     private final BluetoothSocket mmSocket;
     private final InputStream inputStream;
     private final OutputStream outputStream;
+    // One thread per connection, so a stuck printer never holds up the next
+    // connection. It ends by itself after 10 idle seconds.
+    final ThreadPoolExecutor writer;
 
     ConnectedThread(BluetoothSocket socket) {
       mmSocket = socket;
@@ -973,6 +1028,9 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
       }
       inputStream = tmpIn;
       outputStream = tmpOut;
+      writer = new ThreadPoolExecutor(
+              1, 1, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+      writer.allowCoreThreadTimeOut(true);
     }
 
     public void run() {
@@ -1010,6 +1068,15 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
         // no longer says a print worked when the data never reached the
         // printer. Every caller catches Exception and returns write_error.
         throw new RuntimeException("write failed: " + e.getMessage(), e);
+      }
+    }
+
+    /** Closes the socket without flushing. Anything not sent yet fails. */
+    void abort() {
+      try {
+        mmSocket.close();
+      } catch (IOException e) {
+        e.printStackTrace();
       }
     }
 
