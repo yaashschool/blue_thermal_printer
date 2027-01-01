@@ -56,6 +56,8 @@ final class BlePrinterLink: NSObject, CBCentralManagerDelegate, CBPeripheralDele
   private static let scanSeconds: TimeInterval = 4
   private static let connectSeconds: TimeInterval = 8
   private static let largestPiece = 180
+  /// How many pieces go out for each one the printer has to confirm.
+  private static let piecesPerConfirmation = 4
 
   private struct Found {
     let id: UUID
@@ -441,13 +443,31 @@ final class BlePrinterLink: NSObject, CBCentralManagerDelegate, CBPeripheralDele
 
   private func sendNextPiece() {
     guard !busy, !writes.isEmpty, let device = peripheral, let writer = writeCharacteristic else { return }
-    // With a response the printer confirms every piece, so nothing is lost.
-    let type: CBCharacteristicWriteType =
-      writer.properties.contains(.write) ? .withResponse : .withoutResponse
+    let size = max(20, min(Self.largestPiece, device.maximumWriteValueLength(for: .withoutResponse)))
     busy = true
-    let started = generation
 
-    if type == .withoutResponse && !device.canSendWriteWithoutResponse {
+    if writer.properties.contains(.write) {
+      // Waiting for the printer to confirm every piece is slow, so send a few
+      // without waiting. The confirmed piece after them goes through in order,
+      // which keeps a small printer's memory from being flooded and shows that
+      // the printer is still there. The last piece of a write is always
+      // confirmed, so send() still answers only once the printer has it all.
+      if writer.properties.contains(.writeWithoutResponse) {
+        var unconfirmed = 0
+        while unconfirmed < Self.piecesPerConfirmation - 1,
+          writes[0].data.count - writes[0].offset > size,
+          device.canSendWriteWithoutResponse
+        {
+          device.writeValue(takePiece(size), for: writer, type: .withoutResponse)
+          unconfirmed += 1
+        }
+      }
+      device.writeValue(takePiece(size), for: writer, type: .withResponse)
+      return
+    }
+
+    let started = generation
+    if !device.canSendWriteWithoutResponse {
       // peripheralIsReady resumes; the timer covers a missed call.
       waitingForRoom = true
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
@@ -456,18 +476,19 @@ final class BlePrinterLink: NSObject, CBCentralManagerDelegate, CBPeripheralDele
       return
     }
 
-    let size = max(20, min(Self.largestPiece, device.maximumWriteValueLength(for: .withoutResponse)))
+    device.writeValue(takePiece(size), for: writer, type: .withoutResponse)
+    // A short pause, so a small printer's memory isn't flooded.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) {
+      if self.generation == started { self.pieceSent() }
+    }
+  }
+
+  /// The next piece of the first write, at most [size] bytes.
+  private func takePiece(_ size: Int) -> Data {
     let start = writes[0].offset
     let end = min(start + size, writes[0].data.count)
     writes[0].offset = end
-    device.writeValue(writes[0].data.subdata(in: start..<end), for: writer, type: type)
-
-    if type == .withoutResponse {
-      // A short pause, so a small printer's memory isn't flooded.
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) {
-        if self.generation == started { self.pieceSent() }
-      }
-    }
+    return writes[0].data.subdata(in: start..<end)
   }
 
   private func pieceSent() {

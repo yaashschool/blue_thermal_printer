@@ -1,3 +1,8 @@
+## 1.2.3+yaash.5
+
+* iPhone: faster printing. Where the printer allows it, only every fourth
+  piece of data waits for the printer's confirmation, instead of every one.
+
 ## 1.2.3+yaash.4
 
 * iPhone: the plugin now prints over Bluetooth Low Energy (it was an empty
