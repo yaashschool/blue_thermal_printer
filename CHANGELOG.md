@@ -1,3 +1,10 @@
+## 1.2.3+yaash.4
+
+* iPhone: the plugin now prints over Bluetooth Low Energy (it was an empty
+  stub). It looks for nearby printers, so no pairing in Settings is needed.
+* BluetoothDevice.isPrinter: on iPhone, whether a nearby device looks like a
+  printer.
+
 ## 1.2.3+yaash.3
 
 * Android: data is sent on a background thread, in order. Before, it was

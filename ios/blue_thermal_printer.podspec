@@ -15,7 +15,9 @@ A new Flutter plugin for connecting to thermal printer vie bluetooth
   s.source_files = 'Classes/**/*'
   s.public_header_files = 'Classes/**/*.h'
   s.dependency 'Flutter'
+  s.frameworks = 'CoreBluetooth'
 
-  s.ios.deployment_target = '8.0'
+  s.ios.deployment_target = '13.0'
+  s.swift_version = '5.0'
 end
 

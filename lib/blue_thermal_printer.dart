@@ -84,7 +84,6 @@ class BlueThermalPrinter {
   ///abort()
   ///Closes the connection at once and drops data that isn't sent yet. Use it
   ///when the printer stopped taking data: disconnect() would wait for it.
-  ///Android only.
   Future<dynamic> abort() => _channel.invokeMethod('abort');
 
   ///write(String message)
@@ -180,11 +179,16 @@ class BluetoothDevice {
   final int type = 0;
   bool connected = false;
 
-  BluetoothDevice(this.name, this.address);
+  /// iPhone only: whether a device found nearby looks like a printer. Null on
+  /// Android, which doesn't say.
+  final bool? isPrinter;
+
+  BluetoothDevice(this.name, this.address) : isPrinter = null;
 
   BluetoothDevice.fromMap(Map map)
       : name = map['name'],
-        address = map['address'];
+        address = map['address'],
+        isPrinter = map['isPrinter'];
 
   Map<String, dynamic> toMap() => {
         'name': this.name,
