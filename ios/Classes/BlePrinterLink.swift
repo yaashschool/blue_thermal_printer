@@ -55,9 +55,10 @@ final class BlePrinterLink: NSObject, CBCentralManagerDelegate, CBPeripheralDele
 
   private static let scanSeconds: TimeInterval = 4
   private static let connectSeconds: TimeInterval = 8
-  private static let largestPiece = 180
-  /// How many pieces go out for each one the printer has to confirm.
-  private static let piecesPerConfirmation = 4
+  private static let largestPiece = 244
+  /// How much goes out before the printer has to confirm a piece. Small
+  /// enough for the memory of a cheap printer.
+  private static let bytesPerConfirmation = 2048
 
   private struct Found {
     let id: UUID
@@ -95,6 +96,12 @@ final class BlePrinterLink: NSObject, CBCentralManagerDelegate, CBPeripheralDele
   private var busy = false
   /// iPhone's send queue is full; the next piece waits for room.
   private var waitingForRoom = false
+  /// Sent since the printer last confirmed a piece.
+  private var unconfirmedBytes = 0
+  /// Counts the waits for room, so an old timer can't end a later wait.
+  private var roomWaits = 0
+  /// Room didn't come in time, so the next piece asks for confirmation.
+  private var confirmNext = false
   /// Goes up when a connection ends, so late timers are ignored.
   private var generation = 0
 
@@ -408,6 +415,8 @@ final class BlePrinterLink: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     writeCharacteristic = nil
     busy = false
     waitingForRoom = false
+    unconfirmedBytes = 0
+    confirmNext = false
     servicesLeft = 0
     notificationsLeft = 0
 
@@ -447,32 +456,34 @@ final class BlePrinterLink: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     busy = true
 
     if writer.properties.contains(.write) {
-      // Waiting for the printer to confirm every piece is slow, so send a few
-      // without waiting. The confirmed piece after them goes through in order,
-      // which keeps a small printer's memory from being flooded and shows that
-      // the printer is still there. The last piece of a write is always
-      // confirmed, so send() still answers only once the printer has it all.
+      // Waiting for the printer to confirm every piece is slow, so send about
+      // 2 KB without waiting. The confirmed piece after it goes through in
+      // order, which keeps a small printer's memory from being flooded and
+      // shows that the printer is still there. The last piece of a write is
+      // always confirmed, so send() still answers only once the printer has
+      // it all.
       if writer.properties.contains(.writeWithoutResponse) {
-        var unconfirmed = 0
-        while unconfirmed < Self.piecesPerConfirmation - 1,
-          writes[0].data.count - writes[0].offset > size,
-          device.canSendWriteWithoutResponse
+        while !confirmNext,
+          unconfirmedBytes + size < Self.bytesPerConfirmation,
+          writes[0].data.count - writes[0].offset > size
         {
+          if !device.canSendWriteWithoutResponse {
+            waitForRoom()
+            return
+          }
           device.writeValue(takePiece(size), for: writer, type: .withoutResponse)
-          unconfirmed += 1
+          unconfirmedBytes += size
         }
       }
+      confirmNext = false
+      unconfirmedBytes = 0
       device.writeValue(takePiece(size), for: writer, type: .withResponse)
       return
     }
 
     let started = generation
     if !device.canSendWriteWithoutResponse {
-      // peripheralIsReady resumes; the timer covers a missed call.
-      waitingForRoom = true
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-        if self.generation == started { self.roomToSend() }
-      }
+      waitForRoom()
       return
     }
 
@@ -480,6 +491,18 @@ final class BlePrinterLink: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     // A short pause, so a small printer's memory isn't flooded.
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) {
       if self.generation == started { self.pieceSent() }
+    }
+  }
+
+  /// peripheralIsReady resumes sending; the timer covers a missed call.
+  private func waitForRoom() {
+    waitingForRoom = true
+    roomWaits += 1
+    let wait = roomWaits
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+      guard self.roomWaits == wait, self.waitingForRoom else { return }
+      self.confirmNext = true
+      self.roomToSend()
     }
   }
 
