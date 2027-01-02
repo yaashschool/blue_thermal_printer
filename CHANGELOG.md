@@ -1,3 +1,8 @@
+## 1.2.3+yaash.6
+
+* Android 12 and newer: location is no longer asked for or needed to list
+  paired devices. Android 11 and older are unchanged.
+
 ## 1.2.3+yaash.5
 
 * iPhone: faster printing. Where the printer allows it, only every fourth
